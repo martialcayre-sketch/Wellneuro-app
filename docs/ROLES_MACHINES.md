@@ -441,7 +441,10 @@ L'instantané rassemble, en lecture seule, ce que rendent les sondes déjà en
 service. Pour chaque PR ouverte, il garde l'auteur, la tête et son origine
 (dépôt de la branche, auteur du commit), les fichiers, les checks de la tête,
 les déclarations « prête @<sha> » (auteur, association au dépôt, date, sha),
-puis les codes de `wn-revue-pr-agent` et de `wn-sonde-release-db`. Pour les
+puis les codes de `wn-revue-pr-agent` et de `wn-sonde-release-db`, et l'état
+de fusion (`mergeable`, `mergeable_state`, lu sur la PR elle-même et relu une
+fois si GitHub ne l'a pas encore calculé). Il garde aussi les contextes requis
+de la protection de `main`, lus en REST comme le fait `wn-attendre-ci`. Pour les
 PR fermées récentes, il garde leur état et le merge. Le 2026-11-14, il a pris
 89 s pour six PR ouvertes, et sa durée croît avec leur nombre.
 `--sans-sondes` le raccourcit, mais aucune PR n'est alors examinable. Son
@@ -458,8 +461,12 @@ ce que GitHub permet d'établir :
   Une PR n'est examinable que si toutes ces conditions sont vues dans
   l'instantané : une déclaration sur la tête, faite par un auteur qui a
   l'accès au dépôt ; une tête dans le dépôt ; la base `main` ; pas de
-  brouillon ; aucun check en échec ni en cours, et `verify` conclu
-  `success` ; les deux gardes à `0`, la revue jugée sur la tête même de
+  brouillon ; aucun check en échec ni en cours, et chaque contexte requis
+  de la protection conclu `success` (une liste illisible ou vide n'en
+  laisse aucune examinable, comme dans `wn-attendre-ci` ; le repli `verify`
+  ne sert qu'au diagnostic) ; aucun conflit avec la base (`mergeable` vrai,
+  état autre que `dirty` ; un état pas encore calculé ne vaut pas) ; les
+  deux gardes à `0`, la revue jugée sur la tête même de
   l'instantané. Une ligne émise après l'instantané attend le suivant, et un
   instantané périmé ne rend jamais une PR examinable ;
 - `declaration_sans_message` : une PR déclarée sans ligne au registre. Une
@@ -483,8 +490,9 @@ Sa portée est celle du contrôle des registres, en plus étroite encore :
   avant d'agir (`a_confronter`). `merge_a_examiner` ne remplace ni l'étape
   7 bis de `wn-merge` ni ses gardes ;
 - le mode dégradé ne rend jamais `0`. C'est le cas d'un instantané absent,
-  hors contrat, périmé (plus de trente minutes), partiel ou pris sans les
-  sondes, ou d'un export sans manifeste ou périmé. Un état de PR hors
+  hors contrat, périmé (plus de trente minutes), partiel, pris sans les
+  sondes ou sans les contextes requis, ou d'un export sans manifeste ou
+  périmé. Un état de PR hors
   énumération est une anomalie, qu'un registre nomme la PR ou non ;
 - il ne recopie aucun texte libre, ni des registres ni de GitHub (titres,
   corps de PR, textes de commentaires) ;

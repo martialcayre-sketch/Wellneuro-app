@@ -14,6 +14,7 @@ import {
   SORTIE_PARTIEL,
   SORTIE_USAGE,
   analyserArguments,
+  contextesDeProtection,
   declarations,
   ecrireSansSuivre,
   motifErreur,
@@ -22,6 +23,7 @@ import {
   principal,
   resumerChecks,
   resumerCorps,
+  resumerFusion,
   sortieEstUnLien,
   sousLeDepot,
 } from './wn-instantane-github.mjs';
@@ -183,6 +185,9 @@ function api({ casse = [] } = {}) {
     ],
     'repos/{owner}/{repo}': { full_name: 'exemple/depot' },
     'repos/{owner}/{repo}/commits/main': { sha: '9'.repeat(40) },
+    'repos/{owner}/{repo}/branches/main/protection/required_status_checks': { strict: false, contexts: ['verify'], checks: [{ context: 'verify', app_id: 1 }] },
+    'repos/{owner}/{repo}/pulls/101': [{ number: 101, title: SECRET, mergeable: null, mergeable_state: 'unknown' }, { number: 101, title: SECRET, mergeable: true, mergeable_state: 'blocked' }],
+    'repos/{owner}/{repo}/pulls/102': { number: 102, mergeable: false, mergeable_state: 'dirty' },
     [`repos/{owner}/{repo}/commits/${TETE}`]: { author: { login: 'compte-exemple' }, committer: { login: 'web-flow' }, commit: { verification: { verified: true } } },
     [`repos/{owner}/{repo}/commits/${'c'.repeat(40)}`]: { author: null, committer: null, commit: {} },
     'repos/{owner}/{repo}/pulls/101/files?per_page=100': [[{ filename: 'scripts/a.mjs' }, { filename: 'docs/b.md', previous_filename: 'docs/a.md' }]],
@@ -194,8 +199,13 @@ function api({ casse = [] } = {}) {
   };
   const lireJson = (chemin) => {
     lus.push(chemin);
-    if (casse.some((c) => chemin.includes(c))) throw new Error(`HTTP 502 sur ${chemin}`);
+    if (casse.some((c) => (c instanceof RegExp ? c.test(chemin) : chemin.includes(c)))) throw new Error(`HTTP 502 sur ${chemin}`);
     if (!(chemin in reponses)) throw new Error(`chemin non simulé : ${chemin}`);
+    // Une suite de réponses (`pulls/101`) : une par lecture, la dernière ensuite.
+    if (/\/pulls\/\d+$/.test(chemin) && Array.isArray(reponses[chemin])) {
+      const n = lus.filter((c) => c === chemin).length - 1;
+      return structuredClone(reponses[chemin][Math.min(n, reponses[chemin].length - 1)]);
+    }
     return structuredClone(reponses[chemin]);
   };
   return { lireJson, lus };
@@ -209,7 +219,12 @@ test('collecte sans sondes : ouvertes en détail, fermées en bref, origine de l
   assert.equal(instantane.schema, 1);
   assert.equal(instantane.pris_le, '2026-01-10T12:00:00.000Z');
   assert.equal(instantane.tete_main, '9'.repeat(40));
+  assert.deepEqual(instantane.contextes_requis, ['verify']);
   const [p101, p102, p99, p98] = instantane.prs;
+  assert.deepEqual(p101.fusion, { mergeable: true, etat: 'blocked' }, 'non calculé à la première lecture : relu une fois');
+  assert.equal(lus.filter((c) => c === 'repos/{owner}/{repo}/pulls/101').length, 2);
+  assert.deepEqual(p102.fusion, { mergeable: false, etat: 'dirty' });
+  assert.equal(lus.filter((c) => c === 'repos/{owner}/{repo}/pulls/102').length, 1, 'calculé : pas relu');
   assert.equal(p101.meme_depot, true);
   assert.deepEqual(p101.commit, { auteur: 'compte-exemple', commiteur: 'web-flow', verifie: true });
   assert.deepEqual(p101.fichiers, ['docs/a.md', 'docs/b.md', 'scripts/a.mjs']);
@@ -228,6 +243,43 @@ test('une lecture en échec par PR : instantané partiel (1), la lecture dite', 
   assert.equal(code, SORTIE_PARTIEL);
   assert.equal(instantane.prs[0].checks, null);
   assert.deepEqual(erreurs.map((e) => [e.pr, e.lecture]), [[101, 'checks'], [102, 'checks']]);
+});
+
+test('protection de branche ou état de fusion illisible : nuls, la lecture dite', () => {
+  for (const casse of ['protection', /\/pulls\/101$/]) {
+    const { lireJson } = api({ casse: [casse] });
+    const { code, instantane, erreurs } = prendre({ lireJson, ...sansReseau, sondes: false });
+    assert.equal(code, SORTIE_PARTIEL, String(casse));
+    if (casse === 'protection') {
+      assert.equal(instantane.contextes_requis, null);
+      assert.deepEqual(erreurs.map((e) => [e.pr, e.lecture]), [[null, 'protection de branche']]);
+      assert.deepEqual(instantane.prs[0].checks.requis, { verify: 'success' }, 'repli `verify` noté pour le diagnostic');
+    } else {
+      assert.equal(instantane.prs[0].fusion, null);
+      assert.deepEqual(erreurs.map((e) => [e.pr, e.lecture]), [[101, 'état de fusion']]);
+    }
+  }
+});
+
+test('contextes de la protection : checks et contexts, triés, sans doublon ; hors forme = null', () => {
+  assert.deepEqual(contextesDeProtection({ contexts: ['verify', 'b'], checks: [{ context: 'verify' }, { context: 'a' }, {}] }), ['a', 'b', 'verify']);
+  assert.deepEqual(contextesDeProtection({ checks: [] }), [], 'liste vide distinguée d\'une réponse hors forme');
+  assert.equal(contextesDeProtection({ message: 'Branch not protected' }), null);
+  assert.equal(contextesDeProtection(null), null);
+});
+
+test('état de fusion : vrai, faux, ou null tant que GitHub calcule', () => {
+  assert.deepEqual(resumerFusion({ mergeable: true, mergeable_state: 'CLEAN' }), { mergeable: true, etat: 'clean' });
+  assert.deepEqual(resumerFusion({ mergeable: false, mergeable_state: 'dirty' }), { mergeable: false, etat: 'dirty' });
+  assert.deepEqual(resumerFusion({ mergeable: null, mergeable_state: 'unknown' }), { mergeable: null, etat: 'unknown' });
+  assert.deepEqual(resumerFusion({ mergeable: 'true' }), { mergeable: null, etat: null }, 'une chaîne ne vaut pas un booléen');
+});
+
+test('checks requis : ceux de la protection, chacun ; repli `verify` sans elle', () => {
+  const pages = [{ check_runs: [{ name: 'verify', status: 'completed', conclusion: 'success' }, { name: 'e2e', status: 'in_progress' }] }];
+  assert.deepEqual(resumerChecks(pages, ['e2e', 'verify', 'absent']).requis, { e2e: 'en_cours', verify: 'success' });
+  assert.deepEqual(resumerChecks(pages, []).requis, { verify: 'success' });
+  assert.deepEqual(resumerChecks(pages, null).requis, { verify: 'success' });
 });
 
 test('liste des PR illisible : rien n\'est écrit (2)', () => {

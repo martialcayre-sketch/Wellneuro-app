@@ -12,8 +12,10 @@
 // déclarations « prête @<sha> » (auteur, association au dépôt, date, sha),
 // empreinte du corps et handoffs qu'il nomme, puis le code des deux gardes
 // de merge : `wn-revue-pr-agent` et `wn-sonde-release-db` (leurs fonctions,
-// pas un second jugement). Par PR fermée récente (cent par défaut) : son
-// état, merge ou non, et sa date. Plus la tête de `main` et l'heure de prise.
+// pas un second jugement), et son état de fusion (`mergeable`,
+// `mergeable_state`). Par PR fermée récente (cent par défaut) : son état,
+// merge ou non, et sa date. Plus la tête de `main`, les contextes requis de
+// sa protection de branche et l'heure de prise.
 //
 // Ce que le fichier n'est pas : une preuve de merge. Il décrit GitHub à son
 // heure de prise ; le superviseur le dit périmé après trente minutes, et
@@ -135,6 +137,31 @@ export function ecrireSansSuivre(chemin, contenu) {
   }
 }
 
+/**
+ * Les contextes requis d'une protection de branche, en lecture REST de
+ * `required_status_checks` : `checks[].context`, plus `contexts` (champ
+ * déprécié, gardé en repli) — la lecture de `wn-attendre-ci`. Triés, sans
+ * doublon. `null` si la réponse n'a aucun des deux champs : une liste vide
+ * se distingue d'une réponse hors forme.
+ */
+export function contextesDeProtection(p) {
+  const checks = Array.isArray(p?.checks) ? p.checks.map((c) => c?.context) : null;
+  const contexts = Array.isArray(p?.contexts) ? p.contexts : null;
+  if (checks === null && contexts === null) return null;
+  return [...new Set([...(checks ?? []), ...(contexts ?? [])].filter((c) => typeof c === 'string' && c !== '').map((c) => court(c, 60)))].sort();
+}
+
+/**
+ * L'état de fusion d'une PR, lu sur `pulls/<n>` (la liste ne le porte pas) :
+ * `mergeable` vrai, faux, ou `null` tant que GitHub ne l'a pas calculé, et
+ * `mergeable_state` en minuscules (`clean`, `dirty`, `blocked`…).
+ */
+export function resumerFusion(p) {
+  const mergeable = p?.mergeable === true ? true : p?.mergeable === false ? false : null;
+  const etat = typeof p?.mergeable_state === 'string' && p.mergeable_state !== '' ? court(p.mergeable_state.toLowerCase(), 20) : null;
+  return { mergeable, etat };
+}
+
 /** Les déclarations « prête » d'une liste de commentaires d'issue. */
 export function declarations(commentaires, tete) {
   const ds = [];
@@ -151,10 +178,12 @@ export function declarations(commentaires, tete) {
 /**
  * Les checks d'une tête, résumés : la DERNIÈRE exécution de chaque nom (une
  * tête porte plusieurs `pr_agent`, un re-run remplace l'échec qu'il rejoue),
- * en échec (noms), en cours (noms), et l'état exact du check requis
+ * en échec (noms), en cours (noms), et l'état exact de chaque check requis
  * (`success`, `en_cours`, ou la conclusion) — un `skipped` ne vaut pas un CI.
+ * Les requis sont les contextes de la protection ; illisibles ou vides, le
+ * repli `verify` est noté, pour le diagnostic seulement.
  */
-export function resumerChecks(pages) {
+export function resumerChecks(pages, contextes = null) {
   const parNom = new Map();
   for (const r of pages.flatMap((p) => p?.check_runs ?? [])) {
     const avant = parNom.get(r.name);
@@ -166,9 +195,12 @@ export function resumerChecks(pages) {
     if (r.status !== 'completed') enCours.push(court(r.name, 60));
     else if (!CONCLUSIONS_VERTES.includes(r.conclusion)) echecs.push(court(r.name, 60));
   }
-  const requis = parNom.get(CHECK_REQUIS);
-  const etatRequis = requis ? (requis.status !== 'completed' ? 'en_cours' : court(requis.conclusion, 20)) : null;
-  return { total: parNom.size, succes: parNom.size - echecs.length - enCours.length, echecs: echecs.sort(), en_cours: enCours.sort(), requis: etatRequis === null ? {} : { [CHECK_REQUIS]: etatRequis } };
+  const requis = {};
+  for (const nom of Array.isArray(contextes) && contextes.length > 0 ? contextes : [CHECK_REQUIS]) {
+    const r = parNom.get(nom);
+    if (r) requis[court(nom, 60)] = r.status !== 'completed' ? 'en_cours' : court(r.conclusion, 20);
+  }
+  return { total: parNom.size, succes: parNom.size - echecs.length - enCours.length, echecs: echecs.sort(), en_cours: enCours.sort(), requis };
 }
 
 /**
@@ -220,6 +252,15 @@ export function prendre({ lireJson, lireJournal, git, maintenant, sondes = true,
   } catch (err) {
     noter(null, 'tête de main', err);
   }
+  // Les contextes requis de `main` : le superviseur n'exige que la base `main`.
+  let contextesRequis = null;
+  try {
+    contextesRequis = contextesDeProtection(lireJson('repos/{owner}/{repo}/branches/main/protection/required_status_checks', false));
+    if (contextesRequis === null) throw new Error('protection de branche hors forme');
+  } catch (err) {
+    noter(null, 'protection de branche', err);
+  }
+  const lireFusion = (numero) => resumerFusion(lireJson(`repos/{owner}/{repo}/pulls/${numero}`, false));
 
   const prs = [];
   for (const p of ouvertes) {
@@ -239,11 +280,19 @@ export function prendre({ lireJson, lireJournal, git, maintenant, sondes = true,
       commit: null,
       fichiers: null,
       fichiers_tronques: false,
+      fusion: null,
       checks: null,
       declarations: [],
       revue_pr_agent: null,
       sonde_release_db: null,
     };
+    // L'état de fusion d'abord : GitHub le calcule à la demande et rend
+    // `null` en attendant ; il est relu une fois, après les autres lectures.
+    try {
+      pr.fusion = lireFusion(p.number);
+    } catch (err) {
+      noter(p.number, 'état de fusion', err);
+    }
     try {
       const c = lireJson(`repos/{owner}/{repo}/commits/${tete}`, false);
       pr.commit = { auteur: court(c?.author?.login ?? '', 60), commiteur: court(c?.committer?.login ?? '', 60), verifie: c?.commit?.verification?.verified === true };
@@ -258,7 +307,7 @@ export function prendre({ lireJson, lireJournal, git, maintenant, sondes = true,
       noter(p.number, 'fichiers', err);
     }
     try {
-      pr.checks = resumerChecks(lireJson(`repos/{owner}/{repo}/commits/${tete}/check-runs?per_page=100`, true));
+      pr.checks = resumerChecks(lireJson(`repos/{owner}/{repo}/commits/${tete}/check-runs?per_page=100`, true), contextesRequis);
     } catch (err) {
       noter(p.number, 'checks', err);
     }
@@ -284,13 +333,20 @@ export function prendre({ lireJson, lireJournal, git, maintenant, sondes = true,
         noter(p.number, 'sonde release-db', err);
       }
     }
+    if (pr.fusion !== null && pr.fusion.mergeable === null) {
+      try {
+        pr.fusion = lireFusion(p.number);
+      } catch (err) {
+        noter(p.number, 'état de fusion', err);
+      }
+    }
     prs.push(pr);
   }
   for (const p of recentes) {
     if (prs.some((x) => x.numero === p.number)) continue;
     prs.push({ numero: p.number, etat: etatDe(p), auteur: court(p.user?.login, 60), tete: p.head?.sha ?? null, maj: court(p.updated_at, 30), merge_le: p.merged_at ? court(p.merged_at, 30) : null, merge_commit: p.merged_at ? (p.merge_commit_sha ?? null) : null, fermee_le: court(p.closed_at, 30) });
   }
-  const instantane = { schema: SCHEMA, pris_le: new Date(maintenant).toISOString(), depot: court(depot, 120), tete_main: teteMain, sondes, prs, erreurs };
+  const instantane = { schema: SCHEMA, pris_le: new Date(maintenant).toISOString(), depot: court(depot, 120), tete_main: teteMain, contextes_requis: contextesRequis, sondes, prs, erreurs };
   return { code: erreurs.length > 0 ? SORTIE_PARTIEL : SORTIE_ECRIT, instantane, erreurs };
 }
 

@@ -57,7 +57,7 @@ export function lireInstantane(inst, maintenant) {
   if (!inst || typeof inst !== 'object' || Array.isArray(inst)) {
     return { prs: new Map(), priseLe: null, perime: false, degrade: ['instantané absent ou illisible : aucun croisement avec GitHub, les actions dues viennent des seuls registres'] };
   }
-  const inutilisable = (motif, priseLe = null) => ({ prs: new Map(), priseLe, utilisable: false, perime: false, degrade: [motif] });
+  const inutilisable = (motif, priseLe = null) => ({ prs: new Map(), priseLe, utilisable: false, perime: false, contextes: null, degrade: [motif] });
   if (inst.schema !== SCHEMA_INSTANTANE || !Array.isArray(inst.prs) || !Array.isArray(inst.erreurs)) {
     return inutilisable(`instantané hors contrat (schéma attendu ${SCHEMA_INSTANTANE}, \`prs\` et \`erreurs\` en tableaux) : aucun croisement avec GitHub`);
   }
@@ -69,6 +69,10 @@ export function lireInstantane(inst, maintenant) {
   if (perime) degrade.push(`instantané vieux de ${Math.round(ageMin)} min — il décrit un état passé ; le refaire avant tout geste`);
   if (inst.erreurs.length > 0) degrade.push(`${inst.erreurs.length} lecture(s) GitHub en échec à la prise de l'instantané : les sondes concernées sont tenues pour non établies`);
   if (inst.sondes !== true) degrade.push('instantané pris sans les sondes de merge : aucune PR ne peut être dite examinable');
+  // Une liste vide se lit comme une liste illisible : on ignore alors ce
+  // qu'il fallait attendre (la règle de `wn-attendre-ci`).
+  const contextes = Array.isArray(inst.contextes_requis) && inst.contextes_requis.length > 0 && inst.contextes_requis.every((c) => typeof c === 'string' && c !== '') ? inst.contextes_requis : null;
+  if (contextes === null) degrade.push('contextes requis de la protection de branche illisibles, vides ou absents de l\'instantané : aucune PR ne peut être dite examinable');
   const prs = new Map();
   let ecartees = 0;
   for (const p of inst.prs) {
@@ -76,7 +80,7 @@ export function lireInstantane(inst, maintenant) {
     else ecartees += 1;
   }
   if (ecartees > 0) degrade.push(`${ecartees} entrée(s) de PR hors contrat ou en double, écartée(s) : une ligne qui les nomme se lit « hors instantané »`);
-  return { prs, priseLe, utilisable: true, perime, degrade };
+  return { prs, priseLe, utilisable: true, perime, contextes, degrade };
 }
 
 /**
@@ -89,7 +93,11 @@ export function derniereDeclaration(pr) {
   return ds.sort((a, b) => instant(b.cree_le) - instant(a.cree_le))[0] ?? null;
 }
 
-/** Le check qui fait le CI de la PR, à défaut de la protection de branche (repli de `wn-attendre-ci`). */
+/**
+ * Le repli de `wn-attendre-ci` quand la protection de branche est illisible :
+ * l'instantané le note pour le diagnostic, il ne rend jamais une PR
+ * examinable.
+ */
 export const CHECK_REQUIS = 'verify';
 
 /** Le sha déclaré désigne-t-il la tête ? Un préfixe de sept caractères au moins vaut. */
@@ -98,9 +106,11 @@ export const surTete = (sha, tete) => /^[0-9a-f]{7,40}$/.test(texte(sha)) && /^[
 /**
  * Les conditions de merge telles que l'instantané les montre, pour une PR
  * ouverte. Ce n'est pas l'étape 7 bis de `wn-merge` : une lecture passée,
- * qui dit seulement si l'examen vaut d'être fait maintenant.
+ * qui dit seulement si l'examen vaut d'être fait maintenant. `contextes` :
+ * les contextes requis de la protection de branche, lus dans l'instantané ;
+ * `null` (illisibles ou vides) ne laisse aucun CI se dire vert.
  */
-export function conditionsObservees(pr) {
+export function conditionsObservees(pr, contextes = null) {
   const d = derniereDeclaration(pr);
   const ch = pr.checks ?? null;
   const echecs = Array.isArray(ch?.echecs) ? ch.echecs.length : null;
@@ -110,7 +120,19 @@ export function conditionsObservees(pr) {
   else if (!(ch.total > 0)) ci = 'aucun check sur la tête';
   else if (echecs > 0) ci = `${echecs} check(s) en échec`;
   else if (enCours > 0) ci = `${enCours} check(s) en cours`;
-  else if (ch.requis?.[CHECK_REQUIS] !== 'success') ci = `\`${CHECK_REQUIS}\` ${ch.requis?.[CHECK_REQUIS] ? `à ${court(ch.requis[CHECK_REQUIS], 20)}` : 'absent'} : un CI partiel n'est pas un CI vert`;
+  else if (!Array.isArray(contextes) || contextes.length === 0) ci = 'contextes requis de la protection illisibles ou vides : on ignore ce qu\'il fallait attendre';
+  else {
+    const manquants = contextes.filter((c) => ch.requis?.[c] !== 'success');
+    if (manquants.length > 0) ci = `${manquants.map((c) => `\`${court(c, 60)}\` ${ch.requis?.[c] ? `à ${court(ch.requis[c], 20)}` : 'absent'}`).join(', ')} : un CI partiel n'est pas un CI vert`;
+  }
+  // Un conflit rend la PR non fusionnable quel que soit le CI : son vert
+  // porte sur un commit qui n'est pas le résultat de la fusion. `null` :
+  // GitHub ne l'a pas encore calculé, rien n'est établi.
+  const f = pr.fusion ?? null;
+  let fusion = 'fusionnable sans conflit';
+  if (f === null || typeof f !== 'object') fusion = 'état de fusion non lu';
+  else if (f.mergeable === false || f.etat === 'dirty') fusion = `en conflit avec sa base (mergeable=${court(f.mergeable, 6)}, état ${court(f.etat ?? 'illisible', 20)}) — fusionner la base dans la branche`;
+  else if (f.mergeable !== true) fusion = 'état de fusion pas encore calculé par GitHub — refaire l\'instantané';
   // La garde relit la tête elle-même : un push entre ses lectures et celles de
   // l'instantané ferait passer son code pour celui d'une autre tête.
   const revueSurTete = /^[0-9a-f]{40}$/.test(texte(pr.revue_pr_agent?.tete)) && pr.revue_pr_agent.tete === pr.tete;
@@ -123,6 +145,7 @@ export function conditionsObservees(pr) {
     { id: 'base', ok: pr.base === 'main', motif: pr.base === 'main' ? 'base `main`' : 'base autre que `main` (PR empilée) ou illisible' },
     { id: 'brouillon', ok: pr.brouillon === false, motif: pr.brouillon === false ? 'PR prête à la revue' : 'PR en brouillon ou état illisible' },
     { id: 'ci', ok: ci === 'checks verts sur la tête', motif: ci },
+    { id: 'fusion', ok: fusion === 'fusionnable sans conflit', motif: fusion },
     { id: 'revue', ok: pr.revue_pr_agent?.code === 0 && revueSurTete, motif: !pr.revue_pr_agent ? 'revue PR-Agent non sondée' : !revueSurTete ? 'revue jugée sur une autre tête que celle lue (push entre deux lectures) ou tête illisible' : `wn-revue-pr-agent → ${court(pr.revue_pr_agent.code, 4)}` },
     { id: 'release-db', ok: pr.sonde_release_db?.code === 0, motif: pr.sonde_release_db ? `wn-sonde-release-db → ${court(pr.sonde_release_db.code, 4)}` : 'sonde release-db non jouée' },
   ];
@@ -173,7 +196,7 @@ export function superviser(lu, instantane, maintenant) {
   const analyse = analyser(lu, maintenant);
   // Le croisement porte sur un instantané UTILISABLE, même vide : une ligne
   // `prete` confrontée à un instantané sans sa PR sort « hors instantané ».
-  const { prs, priseLe, degrade, perime, utilisable: croise } = lireInstantane(instantane, maintenant);
+  const { prs, priseLe, degrade, perime, contextes, utilisable: croise } = lireInstantane(instantane, maintenant);
   const anomalies = [];
   const actions = [];
   const remplacees = new Set();
@@ -236,7 +259,7 @@ export function superviser(lu, instantane, maintenant) {
       } else if (pr.etat !== 'open') {
         continue; // hors énumération : anomalie déjà dite plus haut
       } else {
-        const conditions = conditionsObservees(pr);
+        const conditions = conditionsObservees(pr, contextes);
         const declaration = derniereDeclaration(pr);
         const emise = instant(m.emis_le);
         if (emise === null || priseLe === null || emise > priseLe) {
