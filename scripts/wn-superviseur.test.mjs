@@ -44,12 +44,14 @@ const prOuverte = (extra = {}) => ({
   base: 'main',
   fichiers: ['scripts/a.mjs', 'docs/x.md'],
   checks: { total: 3, succes: 3, echecs: [], en_cours: [], requis: { verify: 'success' } },
+  fusion: { mergeable: true, etat: 'clean' },
   declarations: [declaration()],
   revue_pr_agent: { code: 0, tete: TETE },
   sonde_release_db: { code: 0 },
   ...extra,
 });
-const instantane = (prs, extra = {}) => ({ schema: 1, pris_le: iso(T0), depot: 'exemple/depot', tete_main: AUTRE, sondes: true, prs, erreurs: [], ...extra });
+const REQUIS = ['verify'];
+const instantane = (prs, extra = {}) => ({ schema: 1, pris_le: iso(T0), depot: 'exemple/depot', tete_main: AUTRE, contextes_requis: REQUIS, sondes: true, prs, erreurs: [], ...extra });
 const lu = (extra = {}) => ({ messages: [], lots: [], questions: [], absentes: [], illisibles: [], plusAncien: T0, ...extra });
 const types = (r) => r.actions.map((a) => a.type);
 
@@ -86,11 +88,18 @@ test('instantané : absent, hors contrat, futur, périmé, partiel — mode dég
   assert.match(lireInstantane(instantane([prOuverte()], { sondes: false }), T0).degrade[0], /sans les sondes/);
   assert.match(lireInstantane(instantane([prOuverte(), { numero: '102' }, prOuverte()]), T0).degrade[0], /2 entrée\(s\)/, 'chaîne et doublon écartés, dits');
   assert.deepEqual(lireInstantane(instantane([prOuverte()]), T0 + 60000).degrade, []);
+  assert.deepEqual(lireInstantane(instantane([prOuverte()]), T0).contextes, REQUIS);
+  for (const contextes_requis of [undefined, null, [], [''], 'verify']) {
+    const r = lireInstantane(instantane([prOuverte()], { contextes_requis }), T0);
+    assert.equal(r.contextes, null, JSON.stringify(contextes_requis));
+    assert.match(r.degrade[0], /contextes requis de la protection/, 'liste vide, illisible ou absente : dégradé, comme `wn-attendre-ci`');
+    assert.equal(r.prs.size, 1, 'croisé quand même : seules les PR ne peuvent plus être dites examinables');
+  }
 });
 
-test('conditions observées : les six, une à une', () => {
-  assert.ok(conditionsObservees(prOuverte()).every((c) => c.ok));
-  const ko = (extra) => conditionsObservees(prOuverte(extra)).filter((c) => !c.ok).map((c) => c.id);
+test('conditions observées : les huit, une à une', () => {
+  assert.ok(conditionsObservees(prOuverte(), REQUIS).every((c) => c.ok));
+  const ko = (extra, contextes = REQUIS) => conditionsObservees(prOuverte(extra), contextes).filter((c) => !c.ok).map((c) => c.id);
   assert.deepEqual(ko({ declarations: [] }), ['declaration']);
   assert.deepEqual(ko({ declarations: [declaration({ sha: AUTRE })] }), ['declaration']);
   assert.deepEqual(ko({ meme_depot: false }), ['origine']);
@@ -109,6 +118,50 @@ test('conditions observées : les six, une à une', () => {
   assert.deepEqual(ko({ revue_pr_agent: { code: 0, tete: AUTRE } }), ['revue'], 'L2 bis 5 : la garde a jugé une autre tête (push entre deux lectures)');
   assert.deepEqual(ko({ revue_pr_agent: { code: 0 } }), ['revue'], 'tête jugée inconnue : pas un 0');
   assert.deepEqual(ko({ sonde_release_db: { code: 1 } }), ['release-db']);
+});
+
+test('contextes requis de la protection : chacun à `success`, liste inconnue = aucun vert', () => {
+  const ko = (extra, contextes) => conditionsObservees(prOuverte(extra), contextes).filter((c) => !c.ok);
+  for (const contextes of [null, undefined, []]) {
+    const r = ko({}, contextes);
+    assert.deepEqual(r.map((c) => c.id), ['ci'], JSON.stringify(contextes));
+    assert.match(r[0].motif, /illisibles ou vides/);
+  }
+  const deux = ['verify', 'e2e'];
+  const r = ko({}, deux);
+  assert.deepEqual(r.map((c) => c.id), ['ci'], 'un second contexte requis absent de la tête : pas un CI');
+  assert.match(r[0].motif, /`e2e` absent/);
+  assert.match(ko({ checks: { total: 2, succes: 1, echecs: [], en_cours: [], requis: { verify: 'success', e2e: 'skipped' } } }, deux)[0].motif, /`e2e` à skipped/);
+  assert.deepEqual(ko({ checks: { total: 2, succes: 2, echecs: [], en_cours: [], requis: { verify: 'success', e2e: 'success' } } }, deux), []);
+  assert.deepEqual(ko({ checks: { total: 1, succes: 1, echecs: [], en_cours: [], requis: { autre: 'success' } } }, ['autre']), [], 'le requis vient de la protection, pas du repli `verify`');
+});
+
+test('état de fusion : un conflit n\'est jamais examinable, un état non calculé non plus', () => {
+  const ko = (fusion) => conditionsObservees(prOuverte({ fusion }), REQUIS).filter((c) => !c.ok);
+  assert.deepEqual(ko({ mergeable: true, etat: 'blocked' }), [], '`blocked` est le cas ordinaire d\'une PR en attente');
+  for (const [fusion, motif] of [
+    [{ mergeable: false, etat: 'dirty' }, /en conflit/],
+    [{ mergeable: false, etat: null }, /en conflit/],
+    [{ mergeable: true, etat: 'dirty' }, /en conflit/],
+    [{ mergeable: null, etat: 'unknown' }, /pas encore calculé/],
+    [{}, /pas encore calculé/],
+    [null, /non lu/],
+    [undefined, /non lu/],
+  ]) {
+    const r = ko(fusion);
+    assert.deepEqual(r.map((c) => c.id), ['fusion'], JSON.stringify(fusion));
+    assert.match(r[0].motif, motif);
+  }
+});
+
+test('superviser : la protection et le conflit se lisent dans `prete_en_attente`', () => {
+  const conflit = superviser(lu({ messages: [message()] }), instantane([prOuverte({ fusion: { mergeable: false, etat: 'dirty' } })]), T0 + 60000);
+  assert.ok(!types(conflit).includes('merge_a_examiner'));
+  assert.match(conflit.actions.find((a) => a.type === 'prete_en_attente').detail, /fusion \(en conflit/);
+  const sansProtection = superviser(lu({ messages: [message()] }), instantane([prOuverte()], { contextes_requis: undefined }), T0 + 60000);
+  assert.ok(!types(sansProtection).includes('merge_a_examiner'), 'instantané sans les contextes requis : jamais examinable');
+  assert.match(sansProtection.actions.find((a) => a.type === 'prete_en_attente').detail, /ci \(contextes requis/);
+  assert.match(sansProtection.degrade[0], /contextes requis/);
 });
 
 test('dernière déclaration : la plus récente fait foi', () => {
