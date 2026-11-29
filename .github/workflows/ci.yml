@@ -1806,6 +1806,16 @@ jobs:
         working-directory: web
         run: npx prisma db execute --file prisma/checks/documents_deposes_patient_v1_negatif.sql
 
+      # Le circuit des 15-17 ans (D-572 §18, lot 2) : admission, titulaires,
+      # jetons et actes d'accord, justificatifs — praticien du dossier,
+      # instants posés par la base, un accord par la page et un jeton
+      # consommé, actes en ajout seul, copie effacée et ligne gardée,
+      # effacement nommé, RLS deny-all. Transaction annulée.
+      - name: J3 mineurs admission negative tests
+        if: steps.scope.outputs.docs_only != 'true'
+        working-directory: web
+        run: npx prisma db execute --file prisma/checks/j3_mineurs_admission_v1_negatif.sql
+
       # Les mêmes tables, par les VRAIS chemins du code (D-330 §4) : dépôt en
       # READ COMMITTED, deux dépôts concurrents au seuil — constatés en attente
       # du verrou du dossier — n'en posent qu'un, première consultation tracée

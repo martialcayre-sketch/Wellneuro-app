@@ -151,6 +151,15 @@ model Patient {
   propositionsComprehensionIa PropositionComprehensionIA[]
   demandesCorrectionObjectif DemandeCorrectionObjectif[]
 
+  // Circuit des 15-17 ans (D-572 §18, lot 2) : admission, titulaires de
+  // l'autorité parentale, jetons et actes d'accord, justificatifs. Aucune
+  // colonne neuve sur `patients`.
+  admissionMineur               AdmissionMineur?
+  titulairesAutoriteParentale   TitulaireAutoriteParentale[]
+  jetonsAccordParental          JetonAccordParental[]
+  actesAccordParental           ActeAccordParental[]
+  justificatifsMineurs          JustificatifMineur[]
+
   @@map("patients")
 }
 
@@ -4635,4 +4644,154 @@ model ClassementDocumentDepose {
   @@index([idDocument, ordre], map: "classements_documents_deposes_document_ordre_idx")
   @@index([idPatient], map: "classements_documents_deposes_patient_idx")
   @@map("classements_documents_deposes")
+}
+
+// ─── Circuit des 15-17 ans (D-572 §18, lot 2 — migration seule) ─────────────
+// Cinq tables, aucune lue ni écrite par le code avant le constat de la
+// release-db (lots 3 à 5, sous `WN_CIRCUIT_MINEURS` éteint), hors l'effacement
+// nommé du dossier. Ce que la base refuse : en-tête de la migration
+// `j3_mineurs_admission_v1`.
+
+/// L'admission d'un dossier de 15 à 17 ans ([[D-572]] §5, §6, §13) : une ligne
+/// au plus par dossier, distincte de `patients` (arbitrage du 2026-11-28). Une
+/// confirmation ou une déclaration ne vaut que si sa valeur est ÉGALE à la
+/// valeur courante du dossier — c'est à la lecture qu'une date ou une adresse
+/// corrigée défait ce qui avait été confirmé ou déclaré. Instants posés par la
+/// base.
+model AdmissionMineur {
+  id                        String    @id @default(cuid()) @map("id")
+  idPatient                 String    @unique @map("id_patient")
+  /// La date confirmée par le praticien du dossier (AAAA-MM-JJ, CHECK).
+  dateNaissanceConfirmee    String?   @map("date_naissance_confirmee")
+  dateNaissanceConfirmeePar String?   @map("date_naissance_confirmee_par")
+  dateNaissanceConfirmeeLe  DateTime? @map("date_naissance_confirmee_le")
+  /// L'émancipation constatée par le praticien du dossier, sur copie du
+  /// jugement déposée (trigger).
+  emancipationConstateePar  String?   @map("emancipation_constatee_par")
+  emancipationConstateeLe   DateTime? @map("emancipation_constatee_le")
+  /// L'adresse que le jeune déclare être la sienne, lue par lui seul.
+  adresseDeclaree           String?   @map("adresse_declaree")
+  adresseDeclareeLe         DateTime? @map("adresse_declaree_le")
+  /// Posé par la base (trigger), en UTC.
+  creeLe                    DateTime  @default(now()) @map("cree_le")
+
+  patient Patient @relation(fields: [idPatient], references: [idPatient], onDelete: Restrict)
+
+  @@map("admissions_mineurs")
+}
+
+/// Un titulaire de l'autorité parentale d'un dossier ([[D-572]] §1, §2) : son
+/// adresse (saisie par le praticien, en minuscules), son identité (posée une
+/// fois, corrigée par le praticien du dossier) et sa qualité (déclarée une
+/// fois), le constat de son autorité (une fois, par le praticien du dossier,
+/// sur pièce déposée). Supprimable tant qu'aucun acte ne le vise.
+model TitulaireAutoriteParentale {
+  id                   String    @id @default(cuid()) @map("id")
+  idPatient            String    @map("id_patient")
+  email                String    @map("email")
+  nom                  String?   @map("nom")
+  prenom               String?   @map("prenom")
+  /// Dernière correction du nom ou du prénom, par le praticien du dossier
+  /// (rectification, arbitrage du 2026-11-28).
+  identiteCorrigeePar  String?   @map("identite_corrigee_par")
+  identiteCorrigeeLe   DateTime? @map("identite_corrigee_le")
+  qualiteDeclaree      String?   @map("qualite_declaree") // parent | tuteur | delegataire_jugement (CHECK migration)
+  seulTitulaireDeclare Boolean?  @map("seul_titulaire_declare")
+  declareLe            DateTime? @map("declare_le")
+  saisiPar             String    @map("saisi_par")
+  /// Posé par la base (trigger), en UTC.
+  saisiLe              DateTime  @default(now()) @map("saisi_le")
+  autoriteNature       String?   @map("autorite_nature") // piece_identite_titulaire | livret_famille | jugement_autorite | acte_deces (CHECK migration)
+  autoriteConstateePar String?   @map("autorite_constatee_par")
+  autoriteConstateeLe  DateTime? @map("autorite_constatee_le")
+
+  patient        Patient               @relation(fields: [idPatient], references: [idPatient], onDelete: Restrict)
+  jetons         JetonAccordParental[]
+  actes          ActeAccordParental[]
+  justificatifs  JustificatifMineur[]
+
+  @@unique([idPatient, email], map: "titulaires_autorite_parentale_patient_email_key")
+  @@map("titulaires_autorite_parentale")
+}
+
+/// Le lien à usage unique de la page d'accord ([[D-572]] §1). LE JETON N'EST
+/// PAS ICI : seule son empreinte HMAC. `consomme_le` passe une fois de NULL à
+/// un instant posé par la base ; le rejeu est compté.
+model JetonAccordParental {
+  id                String    @id @default(cuid()) @map("id")
+  idPatient         String    @map("id_patient")
+  idTitulaire       String    @map("id_titulaire")
+  etape             String    @map("etape") // entree | poursuite (CHECK migration)
+  jetonEmpreinte    String    @unique @map("jeton_empreinte")
+  expireLe          DateTime  @map("expire_le")
+  consommeLe        DateTime? @map("consomme_le")
+  creePar           String    @map("cree_par")
+  /// Posé par la base (trigger), en UTC.
+  creeLe            DateTime  @default(now()) @map("cree_le")
+  rejeuxRefuses     Int       @default(0) @map("rejeux_refuses")
+  derniereTentative DateTime? @map("derniere_tentative_le")
+
+  patient   Patient                    @relation(fields: [idPatient], references: [idPatient], onDelete: Restrict)
+  titulaire TitulaireAutoriteParentale @relation(fields: [idTitulaire], references: [id], onDelete: Restrict)
+  acte      ActeAccordParental?
+
+  @@index([idPatient, creeLe], map: "jetons_accord_parental_patient_idx")
+  @@index([idTitulaire], map: "jetons_accord_parental_titulaire_idx")
+  @@map("jetons_accord_parental")
+}
+
+/// Un acte d'un titulaire ([[D-572]] §1, §3, §10) : accord, opposition ou
+/// retrait, pour l'entrée ou la poursuite. En ajout seul (UPDATE/TRUNCATE
+/// refusés) ; instant et ordre posés par la base. Un accord ne vient que de
+/// la page en ligne, par un jeton consommé.
+model ActeAccordParental {
+  id            String   @id @default(cuid()) @map("id")
+  /// Clé d'ordre monotone, posée par la base.
+  ordre         BigInt   @default(autoincrement()) @map("ordre")
+  idPatient     String   @map("id_patient")
+  idTitulaire   String   @map("id_titulaire")
+  etape         String   @map("etape") // entree | poursuite (CHECK migration)
+  sens          String   @map("sens") // accord | opposition | retrait (CHECK migration)
+  source        String   @map("source") // page_accord | praticien (CHECK migration)
+  idJeton       String?  @unique @map("id_jeton")
+  consignePar   String?  @map("consigne_par")
+  /// Posé par la base (trigger), en UTC.
+  enregistreLe  DateTime @default(now()) @map("enregistre_le")
+
+  patient   Patient                    @relation(fields: [idPatient], references: [idPatient], onDelete: Restrict)
+  titulaire TitulaireAutoriteParentale @relation(fields: [idTitulaire], references: [id], onDelete: Restrict)
+  jeton     JetonAccordParental?       @relation(fields: [idJeton], references: [id], onDelete: Restrict)
+
+  @@unique([ordre], map: "actes_accord_parental_ordre_key")
+  @@index([idPatient, ordre], map: "actes_accord_parental_patient_ordre_idx")
+  @@index([idTitulaire], map: "actes_accord_parental_titulaire_idx")
+  @@map("actes_accord_parental")
+}
+
+/// Une copie de pièce déposée par le praticien du dossier ([[D-572]] §2, §13,
+/// §14) : autorité parentale (avec son titulaire) ou jugement d'émancipation
+/// (sans titulaire). Jamais de nom de fichier. Seule transition : l'effacement
+/// — le contenu passe à NULL, la ligne et l'empreinte restent.
+model JustificatifMineur {
+  id               String    @id @default(cuid()) @map("id")
+  idPatient        String    @map("id_patient")
+  idTitulaire      String?   @map("id_titulaire")
+  nature           String    @map("nature") // piece_identite_titulaire | livret_famille | jugement_autorite | acte_deces | jugement_emancipation (CHECK migration)
+  contenu          Bytes?    @map("contenu")
+  typeMime         String    @map("type_mime") // pdf | jpeg | png | webp (CHECK migration)
+  /// Recalculée et vérifiée égale par la base (CHECK) ; survit à l'effacement.
+  empreinteSha256  String    @map("empreinte_sha256")
+  deposePar        String    @map("depose_par")
+  /// Posé par la base (trigger), en UTC.
+  deposeLe         DateTime  @default(now()) @map("depose_le")
+  effaceLe         DateTime? @map("efface_le")
+  effacePar        String?   @map("efface_par")
+  motifEffacement  String?   @map("motif_effacement") // cloture_suivi | majorite | depot_par_erreur | demande_droit (CHECK migration)
+
+  patient   Patient                     @relation(fields: [idPatient], references: [idPatient], onDelete: Restrict)
+  titulaire TitulaireAutoriteParentale? @relation(fields: [idTitulaire], references: [id], onDelete: Restrict)
+
+  @@index([idPatient, deposeLe], map: "justificatifs_mineurs_patient_depose_idx")
+  @@index([idTitulaire], map: "justificatifs_mineurs_titulaire_idx")
+  @@map("justificatifs_mineurs")
 }

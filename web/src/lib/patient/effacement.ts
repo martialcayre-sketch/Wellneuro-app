@@ -175,6 +175,36 @@ export async function effacerDossier(idPatient: string): Promise<ResultatEffacem
     supprimees.documentsDeposesPatient = (
       await tx.documentDeposePatient.deleteMany({ where: par })
     ).count;
+    // Le circuit des 15-17 ans ([[D-572]] §18, lot 2) : actes (FK RESTRICT
+    // vers jetons et titulaires), jetons, justificatifs (vers titulaires),
+    // titulaires, admission. La base refuse leur suppression si le dossier
+    // survit à la transaction, hors celle d'un titulaire sans acte (contrat
+    // `j3_mineurs_admission_v1_negatif.sql`).
+    //
+    // TOLÉRANCE TEMPORAIRE (même motif que la PR 2 de [[D-497]], #2018) : ce
+    // code se déploie AVANT la release-db qui crée les cinq tables. Une requête
+    // sur une table absente annule toute la transaction, d'où la lecture de
+    // leur existence d'abord, dans la même transaction ; absentes, elles ne
+    // portent aucune ligne. À retirer par le lot 3 (`j3-mineurs-garde`), après
+    // le constat par conteneur. La migration les crée ensemble : la table des
+    // actes, créée la même fois, les représente toutes.
+    const [{ existe: tablesMineursPresentes }] = await tx.$queryRaw<{ existe: boolean }[]>`
+      SELECT to_regclass('public.actes_accord_parental') IS NOT NULL AS existe`;
+    if (tablesMineursPresentes) {
+      supprimees.actesAccordParental = (await tx.acteAccordParental.deleteMany({ where: par })).count;
+      supprimees.jetonsAccordParental = (await tx.jetonAccordParental.deleteMany({ where: par })).count;
+      supprimees.justificatifsMineurs = (await tx.justificatifMineur.deleteMany({ where: par })).count;
+      supprimees.titulairesAutoriteParentale = (
+        await tx.titulaireAutoriteParentale.deleteMany({ where: par })
+      ).count;
+      supprimees.admissionsMineurs = (await tx.admissionMineur.deleteMany({ where: par })).count;
+    } else {
+      supprimees.actesAccordParental = 0;
+      supprimees.jetonsAccordParental = 0;
+      supprimees.justificatifsMineurs = 0;
+      supprimees.titulairesAutoriteParentale = 0;
+      supprimees.admissionsMineurs = 0;
+    }
 
     // Les constats du praticien et leurs pièces ([[D-331]], BP-11) : FK
     // RESTRICT vers les réponses de questionnaire et les résultats qu'ils
