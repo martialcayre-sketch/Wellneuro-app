@@ -88,6 +88,33 @@ test('L2 bis 4 : départage par id quand started_at manque ou est égal — l\'o
   assert.ok(plusRecent({ id: 1, started_at: '2026-01-10T12:00:00Z' }, { id: 2, started_at: '2026-01-10T11:00:00Z' }), 'dates lisibles et distinctes : la date');
 });
 
+test('relance « Re-run failed jobs » : deux runs du même nom, le relancé l\'emporte', () => {
+  // Forme relevée le 2026-11-29 sur #2335 et #2341 en `filter=all` : ids
+  // réduits, dates gardées. Les jobs verts sont recopiés dans la relance,
+  // avec les mêmes dates et un id plus grand.
+  const run = (id, name, conclusion, started_at) => ({ id, name, status: 'completed', conclusion, started_at });
+  const premiere = [
+    run(1, 'controles', 'success', '2026-11-25T10:33:50Z'),
+    run(2, 'e2e', 'failure', '2026-11-25T10:33:50Z'),
+    run(3, 'typage-tests', 'success', '2026-11-25T10:33:50Z'),
+    run(4, 'verify', 'failure', '2026-11-25T10:50:34Z'),
+  ];
+  const relance = [
+    run(11, 'controles', 'success', '2026-11-25T10:33:50Z'),
+    run(12, 'e2e', 'success', '2026-11-25T10:52:50Z'),
+    run(13, 'typage-tests', 'success', '2026-11-25T10:33:50Z'),
+    run(14, 'verify', 'success', '2026-11-25T11:04:27Z'),
+  ];
+  const attendu = { total: 4, succes: 4, echecs: [], en_cours: [], requis: { e2e: 'success', verify: 'success' } };
+  for (const pages of [[{ check_runs: [...premiere, ...relance] }], [{ check_runs: relance }], [{ check_runs: relance }, { check_runs: premiere }]]) {
+    assert.deepEqual(resumerChecks(pages, ['e2e', 'verify']), attendu);
+  }
+  // Pendant la relance, `verify` n'est pas encore recréé (il attend `e2e`) :
+  // son échec ancien reste le seul `verify`, et l'instantané le dit tel quel.
+  const pendant = [...premiere, run(11, 'controles', 'success', '2026-11-25T10:33:50Z'), { id: 12, name: 'e2e', status: 'in_progress', conclusion: null, started_at: '2026-11-25T10:52:50Z' }];
+  assert.deepEqual(resumerChecks([{ check_runs: pendant }], ['e2e', 'verify']).requis, { e2e: 'en_cours', verify: 'failure' });
+});
+
 test('L2 bis 6 : une sortie qui est un lien symbolique est refusée, et l\'écriture ne suit aucun lien', () => {
   const base = mkdtempSync(join(tmpdir(), 'wn-instantane-lien-'));
   try {
