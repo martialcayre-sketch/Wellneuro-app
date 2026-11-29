@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Toutes les tables filles sont appelées via `tx.<modele>.deleteMany` : on
 // capture l'ordre exact des appels, qui est la garantie du lot.
-const { prisma, appels } = vi.hoisted(() => {
+const { prisma, appels, base } = vi.hoisted(() => {
   const appels: string[] = [];
+  // Fenêtre de release-db du lot 2 de D-572 : les tables des mineurs peuvent manquer.
+  const base = { tablesMineursPresentes: true };
   const modele = (nom: string) => ({
     deleteMany: vi.fn(async () => {
       appels.push(nom);
@@ -23,6 +25,7 @@ const { prisma, appels } = vi.hoisted(() => {
     dossierEfface: { create: vi.fn(async () => ({})) },
     $queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
       appels.push(`sql:${sql.join('?')}`);
+      if (sql.join('?').includes('to_regclass')) return [{ existe: base.tablesMineursPresentes }];
       return [{ '?column?': 1 }];
     }),
   };
@@ -35,6 +38,9 @@ const { prisma, appels } = vi.hoisted(() => {
     'adressageSignalAlerte',
     'telechargementDocumentMedecin', 'documentMedecinImprime',
     'classementDocumentDepose', 'documentDeposePatient',
+    // Le circuit des 15-17 ans (D-572 §18, lot 2).
+    'acteAccordParental', 'jetonAccordParental', 'justificatifMineur',
+    'titulaireAutoriteParentale', 'admissionMineur',
     'pieceConstatPraticien', 'constatPraticien',
     'pieceConstatBesoinPraticien', 'constatBesoinPraticien',
     'donneePhysiologique', 'traitementEnCours',
@@ -65,7 +71,7 @@ const { prisma, appels } = vi.hoisted(() => {
     tx[nom] = modele(nom);
   }
   const client = { ...tx, $transaction: vi.fn(async (f: (t: unknown) => unknown) => f(tx)) };
-  return { appels, prisma: client as typeof client & Record<string, { create: unknown; deleteMany: unknown; findUnique: unknown }> };
+  return { appels, base, prisma: client as typeof client & Record<string, { create: unknown; deleteMany: unknown; findUnique: unknown }> };
 });
 
 vi.mock('@/lib/prisma', () => ({ prisma }));
@@ -74,10 +80,46 @@ import { effacerDossier } from './effacement';
 
 beforeEach(() => {
   appels.length = 0;
+  base.tablesMineursPresentes = true;
   vi.clearAllMocks();
 });
 
 describe('effacerDossier', () => {
+  // Circuit des 15-17 ans (D-572 §18, lot 2) : FK RESTRICT des actes vers
+  // jetons et titulaires, des jetons et justificatifs vers les titulaires.
+  // Un ordre inversé ferait échouer l'effacement de tout dossier qui porte
+  // un accord.
+  it('supprime actes, jetons, justificatifs, titulaires puis admission, avant le dossier', async () => {
+    await effacerDossier('PAT_SEED_03');
+    const rang = (nom: string) => appels.indexOf(nom);
+    for (const nom of ['acteAccordParental', 'jetonAccordParental', 'justificatifMineur',
+      'titulaireAutoriteParentale', 'admissionMineur']) {
+      expect(rang(nom)).toBeGreaterThanOrEqual(0);
+    }
+    expect(rang('acteAccordParental')).toBeLessThan(rang('jetonAccordParental'));
+    expect(rang('jetonAccordParental')).toBeLessThan(rang('titulaireAutoriteParentale'));
+    expect(rang('justificatifMineur')).toBeLessThan(rang('titulaireAutoriteParentale'));
+    expect(rang('titulaireAutoriteParentale')).toBeLessThan(rang('patient'));
+    expect(rang('admissionMineur')).toBeLessThan(rang('patient'));
+  });
+
+  // Fenêtre de release-db du lot 2 de D-572 : tant que la migration n'a pas
+  // créé les tables, l'effacement ne les touche pas et va jusqu'au dossier.
+  // Interroger une table absente annulerait la transaction entière.
+  it('tables des mineurs absentes : ne les touche pas, efface le reste du dossier', async () => {
+    base.tablesMineursPresentes = false;
+    const resultat = await effacerDossier('PAT_SEED_03');
+    expect(appels.some((a) => a.includes("to_regclass('public.actes_accord_parental')"))).toBe(true);
+    for (const nom of ['acteAccordParental', 'jetonAccordParental', 'justificatifMineur',
+      'titulaireAutoriteParentale', 'admissionMineur']) {
+      expect(appels).not.toContain(nom);
+    }
+    expect(appels).toContain('documentDeposePatient');
+    expect(appels[appels.length - 1]).toBe('patient');
+    expect(resultat.supprimees.actesAccordParental).toBe(0);
+    expect(resultat.supprimees.admissionsMineurs).toBe(0);
+  });
+
   it('supprime le dossier en dernier, après tout ce qui en dépend', async () => {
     await effacerDossier('PAT_SEED_03');
     expect(appels[appels.length - 1]).toBe('patient');
