@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { aplatirPages, brancheSure, cheminPrs, estMergee, rollupDepuisRest, versPrGraphql } from './gh-rest.mjs';
 import { diagnostiquer, SORTIE_ECHEC, SORTIE_INDETERMINE, SORTIE_NON_FUSIONNABLE, SORTIE_VERT } from '../wn-attendre-ci.mjs';
@@ -142,4 +143,38 @@ test('attendre-ci sur des faits REST : vert, échec, conflit, PR fermée', () =>
 
   const enCours = rollupDepuisRest(checkRuns({ name: 'verify', status: 'in_progress', conclusion: null }), statuts());
   assert.equal(diagnostiquer(faits(prRest(), enCours)).attendre, true);
+});
+
+// Forme relevée le 2026-11-29 sur #2335 et #2341, passées par « Re-run failed
+// jobs » : ids réduits, dates gardées dans leur ordre. Les jobs verts sont
+// recopiés dans la relance (mêmes dates, id plus grand).
+const run = (id, name, conclusion, started_at) => ({ id, name, status: 'completed', conclusion, started_at });
+const RELANCE_TOUS = [
+  run(1, 'controles', 'success', '2026-11-25T10:33:50Z'),
+  run(2, 'e2e', 'failure', '2026-11-25T10:33:50Z'),
+  run(3, 'typage-tests', 'success', '2026-11-25T10:33:50Z'),
+  run(4, 'verify', 'failure', '2026-11-25T10:50:34Z'),
+  run(11, 'controles', 'success', '2026-11-25T10:33:50Z'),
+  run(12, 'e2e', 'success', '2026-11-25T10:52:50Z'),
+  run(13, 'typage-tests', 'success', '2026-11-25T10:33:50Z'),
+  run(14, 'verify', 'success', '2026-11-25T11:04:27Z'),
+];
+const RELANCE_DERNIERS = RELANCE_TOUS.filter((r) => r.id > 10);
+
+test('relance « Re-run failed jobs » : le verdict tient au filtre latest des check-runs', () => {
+  const latest = rollupDepuisRest(checkRuns(...RELANCE_DERNIERS), statuts());
+  assert.equal(diagnostiquer(faits(prRest(), latest)).sortie, SORTIE_VERT, 'latest : seuls les runs relancés');
+  // `agregerParNom` garde l'échec d'une tentative : lu avec `filter=all`, le
+  // même commit serait rouge. C'est ce qui interdit de changer le filtre.
+  const tous = rollupDepuisRest(checkRuns(...RELANCE_TOUS), statuts());
+  assert.equal(diagnostiquer(faits(prRest(), tous)).sortie, SORTIE_ECHEC, 'all : l’échec ancien reste');
+});
+
+test('les lectures de check-runs ne quittent pas le filtre par défaut', () => {
+  for (const fichier of ['../wn-attendre-ci.mjs', '../wn-instantane-github.mjs']) {
+    const source = readFileSync(new URL(fichier, import.meta.url), 'utf8');
+    const lectures = source.match(/check-runs\?[^`'"]*/g) ?? [];
+    assert.ok(lectures.length > 0, `${fichier} : lecture des check-runs introuvable`);
+    for (const l of lectures) assert.doesNotMatch(l, /filter=(?!latest\b)/, `${fichier} : ${l}`);
+  }
 });

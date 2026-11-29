@@ -108,6 +108,16 @@ export function versPrGraphql(pr) {
  * Rend `null` si l'une des deux lectures n'a pas la forme attendue : un
  * rollup illisible n'est jamais un rollup vide.
  *
+ * RELANCE. La lecture des check-runs repose sur le filtre par défaut de
+ * GitHub, `filter=latest` : un seul run par nom, le dernier créé. Constaté le
+ * 2026-11-29 sur #2335 et #2341, deux PR passées par « Re-run failed jobs » :
+ * `latest` ne rend que les runs relancés (verts), et `filter=all` rend en plus
+ * les `e2e` et `verify` en échec de la première tentative. Les jobs verts sont
+ * recopiés dans la relance, avec les mêmes dates et un id plus grand. Aucun
+ * dédoublonnage n'est fait ici : `agregerParNom` de `wn-attendre-ci.mjs` garde
+ * un échec à dessein, si bien qu'une lecture `filter=all` lirait rouge une PR
+ * relancée au vert.
+ *
  * @param {unknown} pagesCheckRuns
  * @param {unknown} pagesStatut
  * @returns {Array|null}
