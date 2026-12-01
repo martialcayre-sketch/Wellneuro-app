@@ -4405,6 +4405,27 @@ describe('FichePatientPanel — titre des états sans dossier (PRA-6o)', () => {
     attendreTitreSansDossier('Chargement de la fiche patient...');
   });
 
+  // PRA-6p (question 20261130-1419-d) : l'attente est annoncée — le message
+  // est un `status`, son bloc (titre compris) est `aria-busy` ; l'état
+  // « occupé » tombe dès que la lecture aboutit.
+  it('pendant le chargement, l’attente est annoncée et le bloc occupé', () => {
+    servirFiche(() => new Promise(() => {}));
+    const { container } = rendre();
+    const statut = screen.getByRole('status');
+    expect(statut.textContent).toBe('Chargement de la fiche patient...');
+    const bloc = screen.getByRole('heading', { level: 1, name: 'Fiche patient' }).closest('[aria-busy]');
+    expect(bloc?.getAttribute('aria-busy')).toBe('true');
+    expect(bloc?.contains(statut)).toBe(true);
+    expect(container.querySelectorAll('[aria-busy="true"]')).toHaveLength(1);
+  });
+
+  it('la lecture aboutie, plus rien n’est occupé', async () => {
+    servirFiche(contrat({ unavailable: true, reason: 'patient_not_found' }, 404));
+    const { container } = rendre();
+    await screen.findByText('Patient introuvable.');
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
   it('patient introuvable', async () => {
     servirFiche(contrat({ unavailable: true, reason: 'patient_not_found' }, 404));
     rendre();
