@@ -1592,10 +1592,12 @@ export function FichePatientPanel({
   );
 
   if (loading) {
+    // L'attente est annoncée, comme celle de la synthèse : le message en
+    // `role="status"`, le bloc `aria-busy` (PRA-6p, question 20261130-1419-d).
     return (
-      <div className="flex flex-col gap-3">
+      <div aria-busy="true" className="flex flex-col gap-3">
         {titreSansDossier}
-        <div className="text-base text-muted-foreground">Chargement de la fiche patient...</div>
+        <div role="status" className="text-base text-muted-foreground">Chargement de la fiche patient...</div>
       </div>
     );
   }
