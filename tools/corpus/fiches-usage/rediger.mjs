@@ -185,7 +185,17 @@ async function redigerFiche(ficheId, outils) {
     fiche.rubriques.map((r, i) => ({ id: r, verdict: verdicts[i], dc03: verifierDc03(rubriques[r], sources) })),
   );
   if (ensemble.issue === 'echec') {
-    const fichier = await ecrire(ficheId, h, 'revue', { etape: 'contre-lecture et DC-03', exclusions: ensemble.exclusions, redige: rubriques });
+    // La passe (consigne, modèles) part avec le rapport : un arbitrage du
+    // responsable (`arbitrer.mjs`, [[D-501]] §22) ne la déclare plus.
+    const fichier = await ecrire(ficheId, h, 'revue', {
+      etape: 'contre-lecture et DC-03',
+      ficheId,
+      versionConsigne: consignes.versionConsigne,
+      modeleRedaction: MODELE_REDACTION,
+      modeleContreLecture: MODELE_CONTRE_LECTURE,
+      exclusions: ensemble.exclusions,
+      redige: rubriques,
+    });
     return { id: ficheId, issue: 'echec', motif: [...new Set(ensemble.exclusions.map(x => x.motif))].join(', '), fichier };
   }
 

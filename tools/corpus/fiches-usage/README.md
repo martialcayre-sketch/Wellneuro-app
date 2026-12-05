@@ -81,6 +81,29 @@ redirection. Une version part vers `/api/internal/fiches-usage/ingest`, un
 libellé vers `/api/internal/fiches-usage/libelles/ingest`. Un dépôt identique
 rejoué rend `BROUILLON_INCHANGE`.
 
+## 3. Arbitrer un refus de contre-lecture — `arbitrer.mjs`
+
+```bash
+node --env-file=web/.env.local --import ./tools/corpus/lib/register-alias.mjs \
+  tools/corpus/fiches-usage/arbitrer.mjs --fiche FU_… --rapport <revue.json> \
+  --rubriques <r>[,…] --date AAAA-MM-JJ --designations <fichier> [--claims <instantané>] \
+  [--passe-du-rapport <versionConsigne>,<modeleRedaction>,<modeleContreLecture>]
+```
+
+Sur arbitrage du responsable seulement (`D-501` §22) : quand il juge mal
+fondé le refus d'une rubrique par la contre-lecture, le brouillon se rebâtit
+depuis le rapport de revue, texte rédigé tel quel, sans appel de modèle.
+DC-03, le contrat et le contrôle contre la structure sont rejoués. Ne
+s'arbitrent ni un échec technique, ni un DC-03 négatif, ni une rubrique que
+la contre-lecture a acceptée ; l'arbitrage nomme toutes les rubriques
+refusées. Le champ `modeleContreLecture` porte la trace (« <modèle> ;
+arbitrage du responsable <date> : <rubriques> »), affichée à l'écran de
+relecture. Le rapport vient du dossier de la fiche, fichier ordinaire, et
+porte sa fiche, sa consigne et ses modèles ; un rapport antérieur au §22
+qui ne les porte pas exige `--passe-du-rapport`, la passe entière déclarée,
+égale à celle du brouillon. Le brouillon part ensuite
+par `deposer.mjs`, comme les autres.
+
 ## La consigne versionnée
 
 `versionConsigne` vaut `fiche-usage-v16+<empreinte des deux consignes>`,
