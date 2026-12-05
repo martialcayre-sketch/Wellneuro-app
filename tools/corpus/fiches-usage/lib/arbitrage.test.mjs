@@ -33,7 +33,10 @@ test('un refus de contre-lecture arbitré rend le brouillon, texte rédigé tel 
 test('la trace nomme toutes les rubriques arbitrées, triées', () => {
   const b = brouillonArbitre(rapport([refus('question'), refus('options')]), { ...OPTIONS, rubriquesArbitrees: ['question', 'options'] });
   assert.match(b.modeleContreLecture, /: options, question$/u);
-  assert.throws(() => traceArbitrage('m', ['options'], '30/11/2026'), ErreurArbitrage);
+  for (const date of ['30/11/2026', '2026-13-45', '2026-02-30', '2026-11-31', undefined]) {
+    assert.throws(() => traceArbitrage('m', ['options'], date), ErreurArbitrage);
+  }
+  assert.match(traceArbitrage('m', ['options'], '2028-02-29'), /2028-02-29/u);
 });
 
 test('un échec technique ou un DC-03 négatif ne s\'arbitre pas', () => {

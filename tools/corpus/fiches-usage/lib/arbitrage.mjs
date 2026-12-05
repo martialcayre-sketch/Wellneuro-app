@@ -29,7 +29,11 @@ const RE_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 
 /** La trace rangée dans `modeleContreLecture` : le modèle, puis les rubriques arbitrées. */
 export function traceArbitrage(modeleContreLecture, rubriques, date) {
-  if (!RE_DATE.test(date ?? '')) throw new ErreurArbitrage('date de l\'arbitrage : AAAA-MM-JJ attendu.');
+  // Une date du calendrier, pas seulement sa forme : la trace est affichée à
+  // l'écran de relecture (PR-Agent, #2425).
+  const jour = RE_DATE.test(date ?? '') ? new Date(`${date}T00:00:00Z`) : null;
+  const reelle = jour !== null && !Number.isNaN(jour.getTime()) && jour.toISOString().slice(0, 10) === date;
+  if (!reelle) throw new ErreurArbitrage('date de l\'arbitrage : une date AAAA-MM-JJ du calendrier est attendue.');
   return `${modeleContreLecture} ; arbitrage du responsable ${date} : ${[...rubriques].sort().join(', ')}`;
 }
 
